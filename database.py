@@ -67,6 +67,9 @@ def inicializar_bd():
             fecha_vencimiento TEXT NOT NULL,
             pagada INTEGER NOT NULL DEFAULT 0,
             fecha_pago TEXT,
+            reagendada INTEGER NOT NULL DEFAULT 0,
+            veces_reagendada INTEGER NOT NULL DEFAULT 0,
+            motivo_reagenda TEXT,
             FOREIGN KEY (pedido_id) REFERENCES pedidos (id)
         )
     """)
@@ -94,6 +97,17 @@ def inicializar_bd():
         )
     """)
 
+    # Migración segura si la tabla cuotas ya existe en santa_eduvigis.db.
+    columnas_cuotas = {
+        fila["name"] for fila in cursor.execute("PRAGMA table_info(cuotas)").fetchall()
+    }
+    if "reagendada" not in columnas_cuotas:
+        cursor.execute("ALTER TABLE cuotas ADD COLUMN reagendada INTEGER NOT NULL DEFAULT 0")
+    if "veces_reagendada" not in columnas_cuotas:
+        cursor.execute("ALTER TABLE cuotas ADD COLUMN veces_reagendada INTEGER NOT NULL DEFAULT 0")
+    if "motivo_reagenda" not in columnas_cuotas:
+        cursor.execute("ALTER TABLE cuotas ADD COLUMN motivo_reagenda TEXT")
+    
     # Guardamos los cambios y cerramos la conexión.
     conexion.commit()
     conexion.close()

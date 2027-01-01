@@ -78,9 +78,39 @@
       border-top: 1px solid #ddd;
       margin: 28px 0;
     }
+    .mensajes-flash {
+      margin-bottom: 18px;
+    }
+    .alerta {
+      background: #eef6ff;
+      border-left: 4px solid #1f5fa8;
+      padding: 10px 12px;
+      margin-bottom: 8px;
+      border-radius: 4px;
+    }
+    .acciones-cuota form {
+      margin-bottom: 6px;
+    }
+    .acciones-cuota input[type="text"],
+    .acciones-cuota select {
+      max-width: 210px;
+      margin-right: 4px;
+      margin-bottom: 4px;
+    }
   </style>
 </head>
 <body>
+
+  {% with mensajes = get_flashed_messages() %}
+    {% if mensajes %}
+      <div class="mensajes-flash">
+        {% for msg in mensajes %}
+          <div class="alerta">{{ msg }}</div>
+        {% endfor %}
+      </div>
+    {% endif %}
+  {% endwith %}
+
   <h1>Línea Blanca — Sector Santa Eduvigis</h1>
   <p class="subtitulo">Gestión de vecinos, pedidos, cuotas quincenales y fondo rotatorio</p>
 
@@ -143,6 +173,7 @@
           <th>Dirección</th>
           <th>Límite ($)</th>
           <th>Plan base</th>
+          <th>Deuda / Acción</th>
         </tr>
       </thead>
       <tbody>
@@ -159,6 +190,20 @@
                 8 cuotas / 4 meses (Adulto mayor)
               {% else %}
                 6 cuotas / 3 meses (Regular)
+              {% endif %}
+            </td>
+            <td>
+              {% set deuda = deuda_por_vecino.get(vecino["id"], 0) if deuda_por_vecino is defined else 0 %}
+              <div>Deuda: ${{ "%.2f"|format(deuda) }}</div>
+
+              {% if deuda == 0 %}
+                <form action="{{ url_for('eliminar_vecino', vecino_id=vecino['id']) }}" method="POST" style="display:inline;">
+                  <button type="submit" data-nombre="{{ vecino['nombre'] }}" onclick="return confirm('¿Eliminar a ' + this.dataset.nombre + '? Está solvente.')">
+                    Eliminar vecino
+                  </button>
+                </form>
+              {% else %}
+                <small>No eliminable (con saldo)</small>
               {% endif %}
             </td>
           </tr>
@@ -280,47 +325,63 @@
     <p>Aún no hay pedidos registrados.</p>
   {% endif %}
 
-  <script>
-    // Calcula en pantalla el 15% de ganancia, el 20% de inicial sobre ese total
-    // y el monto aproximado por cuota quincenal (sin recargo adicional).
-    (function () {
-      const selectVecino = document.getElementById("vecino_id");
-      const inputCosto = document.getElementById("costo_base");
-      const inputExtra = document.getElementById("cuotas_extra");
+  <hr />
 
-      const spanTotal = document.getElementById("prev-total");
-      const spanInicial = document.getElementById("prev-inicial");
-      const spanCuotas = document.getElementById("prev-cuotas");
-      const spanCuotaMonto = document.getElementById("prev-cuota-monto");
+  <!-- 5. CONTROL DE CUOTAS (PAGO Y REAGENDAMIENTO +15 DÍAS) -->
+  <div class="bloque">
+    <h2>Control de cuotas</h2>
+    {% if cuotas %}
+      <table>
+        <thead>
+          <tr>
+            <th>Pedido / Vecino</th>
+            <th>Cuota</th>
+            <th>Monto</th>
+            <th>Vencimiento</th>
+            <th>Estado / Reagenda</th>
+            <th>Acciones</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for c in cuotas %}
+            <tr>
+              <td>#{{ c["pedido_id"] }} - {{ c["electrodomestico"] }} ({{ c["vecino_nombre"] }})</td>
+              <td>#{{ c["numero_cuota"] }}</td>
+              <td>${{ "%.2f"|format(c["monto_cuota"]) }}</td>
+              <td>{{ c["fecha_vencimiento"] }}</td>
+              <td>
+                {% if c["pagada"] == 1 %}
+                  Pagada ({{ c["fecha_pago"] }})
+                {% else %}
+                  Pendiente
+                {% endif %}
+                {% if c["reagendada"] == 1 %}
+                  <br><small>Reagendada {{ c["veces_reagendada"] }}x: {{ c["motivo_reagenda"] or 'Emergencia' }}</small>
+                {% endif %}
+              </td>
+              <td class="acciones-cuota">
+                {% if c["pagada"] == 0 %}
+                  <form action="{{ url_for('pagar_cuota', cuota_id=c['id']) }}" method="POST">
+                    <button type="submit">Marcar pagada</button>
+                  </form>
 
-      if (!selectVecino || !inputCosto || !inputExtra) return;
-
-      function actualizarVistaPrevia() {
-        const opcionElegida = selectVecino.options[selectVecino.selectedIndex];
-        const esAdultoMayor = opcionElegida && opcionElegida.dataset.adultoMayor === "1";
-
-        const base = parseFloat(inputCosto.value) || 0;
-        const extra = Math.max(0, parseInt(inputExtra.value, 10) || 0);
-
-        const totalConGanancia = base * 1.15;
-        const inicialCalculado = totalConGanancia * 0.20;
-        const saldoFinanciar = Math.max(totalConGanancia - inicialCalculado, 0);
-        const cuotasBase = esAdultoMayor ? 8 : 6;
-        const cuotasTotales = cuotasBase + extra;
-        const valorCuota = cuotasTotales > 0 ? saldoFinanciar / cuotasTotales : 0;
-
-        spanTotal.textContent = totalConGanancia.toFixed(2);
-        spanInicial.textContent = inicialCalculado.toFixed(2);
-        spanCuotas.textContent = cuotasTotales;
-        spanCuotaMonto.textContent = valorCuota.toFixed(2);
-      }
-
-      selectVecino.addEventListener("change", actualizarVistaPrevia);
-      inputCosto.addEventListener("input", actualizarVistaPrevia);
-      inputExtra.addEventListener("input", actualizarVistaPrevia);
-
-      actualizarVistaPrevia();
-    })();
-  </script>
-</body>
-</html>
+                  <form action="{{ url_for('reagendar_cuota', cuota_id=c['id']) }}" method="POST">
+                    <input type="text" name="motivo" placeholder="Motivo emergencia" />
+                    <select name="modo">
+                      <option value="cascada">Cascada (+15d siguientes)</option>
+                      <option value="unica">Solo esta cuota (+15d)</option>
+                      </select>
+                    <button type="submit">Reagendar +15d</button>
+                  </form>
+                {% else %}
+                  —
+                {% endif %}
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    {% else %}
+      <p>No hay cuotas registradas todavía.</p>
+    {% endif %}
+  </div>

@@ -1,10 +1,11 @@
 # Importamos las herramientas necesarias de Flask, fechas y nuestra base de datos.
 from datetime import date, timedelta
-from flask import Flask, redirect, render_template, request, url_for
+from flask import Flask, flash, redirect, render_template, request, url_for
 from database import inicializar_bd, obtener_conexion
 
 # Creamos la aplicación web con Flask.
 app = Flask(__name__)
+app.secret_key = "santa-eduvigis-dev-key"
 
 # Inicializamos todas las tablas en santa_eduvigis.db al arrancar el servidor.
 inicializar_bd()
@@ -45,6 +46,182 @@ def generar_cuotas_quincenales(cursor, pedido_id, monto_total, inicial, cuotas_t
             (pedido_id, numero, valor_cuota, fecha_vencimiento),
         )
 
+# Calcula cuánto debe realmente un vecino (suma de cuotas pendientes).
+def obtener_deuda_vecino(cursor, vecino_id):
+    fila = cursor.execute(
+        """
+        SELECT COALESCE(SUM(cuotas.monto_cuota), 0.0) AS deuda
+        FROM cuotas
+        JOIN pedidos ON cuotas.pedido_id = pedidos.id
+        WHERE pedidos.vecino_id = ?
+          AND cuotas.pagada = 0
+        """,
+        (vecino_id,),
+    ).fetchone()
+    return round(float(fila["deuda"] or 0.0), 2)
+
+
+# Marca una cuota como pagada y registra el ingreso en movimientos_fondo.
+@app.route("/cuotas/<int:cuota_id>/pagar", methods=["POST"])
+def pagar_cuota(cuota_id):
+    conexion = obtener_conexion()
+    cursor = conexion.cursor()
+    try:
+        cuota = cursor.execute(
+            """
+            SELECT cuotas.*, pedidos.electrodomestico, vecinos.nombre AS vecino_nombre
+            FROM cuotas
+            JOIN pedidos ON cuotas.pedido_id = pedidos.id
+            JOIN vecinos ON pedidos.vecino_id = vecinos.id
+            WHERE cuotas.id = ?
+            """,
+            (cuota_id,),
+        ).fetchone()
+
+        if cuota and cuota["pagada"] == 0:
+            hoy = date.today().isoformat()
+            cursor.execute(
+                "UPDATE cuotas SET pagada = 1, fecha_pago = ? WHERE id = ?",
+                (hoy, cuota_id),
+            )
+            cursor.execute(
+                """
+                INSERT INTO movimientos_fondo (tipo, monto, descripcion, fecha)
+                VALUES ('ingreso_cuota', ?, ?, ?)
+                """,
+                (
+                    cuota["monto_cuota"],
+                    f"Cuota #{cuota['numero_cuota']} pedido #{cuota['pedido_id']} ({cuota['electrodomestico']}) - {cuota['vecino_nombre']}",
+                    hoy,
+                ),
+            )
+
+            pendientes = cursor.execute(
+                "SELECT COUNT(*) AS total FROM cuotas WHERE pedido_id = ? AND pagada = 0",
+                (cuota["pedido_id"],),
+            ).fetchone()["total"]
+            if pendientes == 0:
+                cursor.execute(
+                    "UPDATE pedidos SET estado = 'pagado' WHERE id = ?",
+                    (cuota["pedido_id"],),
+                )
+
+            conexion.commit()
+            flash("Cuota registrada como pagada e ingresada al fondo rotatorio.")
+    finally:
+        conexion.close()
+    return redirect(url_for("inicio"))
+
+
+# Reagenda una cuota por emergencia (+15 días sin recargo).
+# modo='cascada' corre también las cuotas pendientes siguientes del pedido.
+@app.route("/cuotas/<int:cuota_id>/reagendar", methods=["POST"])
+def reagendar_cuota(cuota_id):
+    modo = request.form.get("modo", "cascada")
+    motivo = request.form.get("motivo", "Emergencia reportada por el vecino").strip() or "Emergencia"
+
+    conexion = obtener_conexion()
+    cursor = conexion.cursor()
+    try:
+        cuota = cursor.execute(
+            "SELECT * FROM cuotas WHERE id = ?",
+            (cuota_id,),
+        ).fetchone()
+
+        if not cuota or cuota["pagada"] == 1:
+            flash("Solo se pueden reagendar cuotas pendientes.")
+            return redirect(url_for("inicio"))
+
+        nueva_fecha = (date.fromisoformat(cuota["fecha_vencimiento"]) + timedelta(days=15)).isoformat()
+
+        cursor.execute(
+            """
+            UPDATE cuotas
+            SET fecha_vencimiento = ?,
+                reagendada = 1,
+                veces_reagendada = veces_reagendada + 1,
+                motivo_reagenda = ?
+            WHERE id = ?
+            """,
+            (nueva_fecha, motivo, cuota_id),
+        )
+
+        if modo == "cascada":
+            posteriores = cursor.execute(
+                """
+                SELECT id, fecha_vencimiento, veces_reagendada
+                FROM cuotas
+                WHERE pedido_id = ?
+                  AND numero_cuota > ?
+                  AND pagada = 0
+                ORDER BY numero_cuota ASC
+                """,
+                (cuota["pedido_id"], cuota["numero_cuota"]),
+            ).fetchall()
+
+            for p in posteriores:
+                fecha_corrida = (date.fromisoformat(p["fecha_vencimiento"]) + timedelta(days=15)).isoformat()
+                cursor.execute(
+                    """
+                    UPDATE cuotas
+                    SET fecha_vencimiento = ?,
+                        reagendada = 1,
+                        veces_reagendada = ?,
+                        motivo_reagenda = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        fecha_corrida,
+                        p["veces_reagendada"] + 1,
+                        f"Corrimiento por emergencia en cuota #{cuota['numero_cuota']}",
+                        p["id"],
+                    ),
+                )
+
+        conexion.commit()
+        flash(
+            "Cuota y siguientes pendientes movidas +15 días sin recargo."
+            if modo == "cascada"
+            else "Cuota movida +15 días sin recargo."
+        )
+    finally:
+        conexion.close()
+    return redirect(url_for("inicio"))
+
+
+# Elimina un vecino solo si su deuda pendiente es $0.00.
+@app.route("/vecinos/<int:vecino_id>/eliminar", methods=["POST"])
+def eliminar_vecino(vecino_id):
+    conexion = obtener_conexion()
+    cursor = conexion.cursor()
+    try:
+        vecino = cursor.execute(
+            "SELECT * FROM vecinos WHERE id = ?",
+            (vecino_id,),
+        ).fetchone()
+        if not vecino:
+            return redirect(url_for("inicio"))
+
+        deuda = obtener_deuda_vecino(cursor, vecino_id)
+        if deuda > 0:
+            flash(f"No se puede eliminar a {vecino['nombre']}: aún tiene ${deuda:.2f} pendientes.")
+            return redirect(url_for("inicio"))
+
+        pedido_ids = [
+            r["id"]
+            for r in cursor.execute("SELECT id FROM pedidos WHERE vecino_id = ?", (vecino_id,)).fetchall()
+        ]
+        if pedido_ids:
+            placeholders = ",".join("?" for _ in pedido_ids)
+            cursor.execute(f"DELETE FROM cuotas WHERE pedido_id IN ({placeholders})", pedido_ids)
+            cursor.execute(f"DELETE FROM pedidos WHERE id IN ({placeholders})", pedido_ids)
+
+        cursor.execute("DELETE FROM vecinos WHERE id = ?", (vecino_id,))
+        conexion.commit()
+        flash(f"Vecino {vecino['nombre']} eliminado (estaba solvente).")
+    finally:
+        conexion.close()
+    return redirect(url_for("inicio"))
 
 # Ruta principal: muestra vecinos y pedidos, y permite registrar nuevos vecinos.
 @app.route("/", methods=["GET", "POST"])
@@ -97,9 +274,32 @@ def inicio():
         """
     ).fetchall()
 
-    conexion.close()
-    return render_template("index.html", vecinos=vecinos, pedidos=pedidos)
+    cursor = conexion.cursor()
+    deuda_por_vecino = {
+        v["id"]: obtener_deuda_vecino(cursor, v["id"]) for v in vecinos
+    }
 
+    cuotas = conexion.execute(
+        """
+        SELECT
+            cuotas.*,
+            pedidos.electrodomestico,
+            vecinos.nombre AS vecino_nombre
+        FROM cuotas
+        JOIN pedidos ON cuotas.pedido_id = pedidos.id
+        JOIN vecinos ON pedidos.vecino_id = vecinos.id
+        ORDER BY cuotas.fecha_vencimiento ASC, cuotas.numero_cuota ASC
+        """
+    ).fetchall()
+
+    conexion.close()
+    return render_template(
+        "index.html",
+        vecinos=vecinos,
+        pedidos=pedidos,
+        cuotas=cuotas,
+        deuda_por_vecino=deuda_por_vecino,
+    )
 
 # Ruta para registrar un pedido de línea blanca.
 @app.route("/pedidos", methods=["POST"])
