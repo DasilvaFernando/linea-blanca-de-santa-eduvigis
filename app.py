@@ -6,7 +6,7 @@ from database import inicializar_bd, obtener_conexion
 # Creamos la aplicación web con Flask.
 app = Flask(__name__)
 
-# Inicializamos todas las tablas en santa_eduvije.db al arrancar el servidor.
+# Inicializamos todas las tablas en santa_eduvigis.db al arrancar el servidor.
 inicializar_bd()
 
 

@@ -2,12 +2,12 @@
 import sqlite3
 
 # Nombre del archivo único donde se guardará toda la información del proyecto.
-NOMBRE_DB = "santa_eduvije.db"
+NOMBRE_DB = "santa_eduvigis.db"
 
 
 # Abre la conexión a SQLite, activa claves foráneas y permite leer columnas por nombre.
 def obtener_conexion():
-    # Crea o abre el archivo santa_eduvije.db en la carpeta del proyecto.
+    # Crea o abre el archivo santa_eduvigis.db en la carpeta del proyecto.
     conexion = sqlite3.connect(NOMBRE_DB)
 
     # Permite acceder a los datos como diccionario: fila["nombre"], fila["direccion"], etc.
@@ -102,4 +102,4 @@ def inicializar_bd():
 # Permite probar este archivo directamente con: py database.py
 if __name__ == "__main__":
     inicializar_bd()
-    print("Base de datos santa_eduvije.db creada correctamente.")
+    print("Base de datos santa_eduvigis.db creada correctamente.")
