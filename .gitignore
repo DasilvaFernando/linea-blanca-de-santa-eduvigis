@@ -1,0 +1,9 @@
+# Base de datos local con registros de prueba
+*.db
+*.sqlite3
+
+# Archivos temporales de Python
+__pycache__/
+*.py[cod]
+venv/
+.venv/
